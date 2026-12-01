@@ -21,8 +21,20 @@ def link_jacobian(theta, twists, home_pose, link_number):
     Returns:
         SymPy (6, 6) matrix.
     """
-    # TODO
-    raise NotImplementedError
+    jac = sp.zeros(6, 6)
+    for j in range(link_number):
+        # Earlier joint transforms cancel when mapping this twist to the body.
+        remaining = sp.eye(4)
+        for k in range(j + 1, link_number):
+            joint_pose = forward_kinematics(twists[:, k:k + 1], theta[k:k + 1])
+            remaining = sp.Matrix(np.matmul(remaining, joint_pose))
+        pose = sp.Matrix(np.matmul(remaining, home_pose))
+        R = pose[:3, :3]
+        p = pose[:3, 3]
+        inverse_pose = R.transpose().row_join(-sp.Matrix(np.matmul(R.transpose(), p)))
+        inverse_pose = inverse_pose.col_join(sp.Matrix([[0, 0, 0, 1]]))
+        jac[:, j] = sp.Matrix(np.matmul(adjoint(inverse_pose), twists[:, j]))
+    return jac
 
 
 def inertia_matrix(theta, twists, home_poses, link_inertias):
@@ -38,8 +50,13 @@ def inertia_matrix(theta, twists, home_poses, link_inertias):
         SymPy matrix (6, 6).
         Use link_jacobian to get each link's body Jacobian.
     """
-    # TODO (a)
-    raise NotImplementedError
+    m = sp.zeros(6, 6)
+    for i in range(len(home_poses)):
+        home_pose = home_poses[i]
+        inertia = link_inertias[i]
+        j = link_jacobian(theta, twists, home_pose, i + 1)
+        m += sp.Matrix(np.matmul(np.matmul(j.transpose(), inertia), j))
+    return m
 
 
 def coriolis_matrix(M, q, qd):
@@ -57,8 +74,15 @@ def coriolis_matrix(M, q, qd):
     Hint, use M.diff(angle) to take the partial derivative of M
     with respect to a specific angle with sympy.
     """
-    # TODO (a)
-    raise NotImplementedError
+    derivatives = []
+    for k in range(6):
+        derivatives.append(M.diff(q[k]))
+    c = sp.zeros(6, 6)
+    for i in range(6):
+        for j in range(6):
+            for k in range(6):
+                c[i, j] += (derivatives[k][i, j] + derivatives[j][i, k] - derivatives[i][j, k]) * qd[k] / 2
+    return c
 
 
 def gravity_vector(theta, twists, home_poses, link_inertias, gravity):
@@ -74,8 +98,15 @@ def gravity_vector(theta, twists, home_poses, link_inertias, gravity):
     Returns:
         SymPy column (6, 1) of gravity compensation torques in N m.
     """
-    # TODO (a)
-    raise NotImplementedError
+    g = sp.zeros(6, 1)
+    for i in range(len(home_poses)):
+        home_pose = home_poses[i]
+        inertia = link_inertias[i]
+        pose = sp.Matrix(np.matmul(forward_kinematics(twists[:, :i + 1], theta[:i + 1]), home_pose))
+        acceleration = sp.Matrix(np.matmul(pose[:3, :3].transpose(), gravity)).col_join(sp.zeros(3, 1))
+        jac = link_jacobian(theta, twists, home_pose, i + 1)
+        g -= sp.Matrix(np.matmul(np.matmul(jac.transpose(), inertia), acceleration))
+    return g
 
 
 def forward_dynamics(q, qd, tau, dynamics):
@@ -84,8 +115,8 @@ def forward_dynamics(q, qd, tau, dynamics):
     q, qd and tau are NumPy arrays (6,) in radians, rad/s and N m.
     dynamics(q, qd) returns M (6, 6), C (6, 6) and G (6,).
     """
-    M, C, G = dynamics(q, qd)
-    return np.linalg.solve(M, tau - C @ qd - G)
+    m, c, g = dynamics(q, qd)
+    return np.linalg.solve(m, tau - np.matmul(c, qd) - g)
 
 
 def integrate_step(q, qd, tau, dt, dynamics):
@@ -114,8 +145,9 @@ def computed_torque(q, qd, q_ref, qd_ref, qdd_ref, kp, kd, dynamics):
     Returns:
         NumPy array (6,) of joint torques in N m.
     """
-    # TODO (c)
-    raise NotImplementedError
+    m, c, g = dynamics(q, qd)
+    e, ed = q_ref - q, qd_ref - qd
+    return np.matmul(m, (qdd_ref + kp * e + kd * ed)) + np.matmul(c, qd) + g
 
 
 def augmented_pd(q, qd, q_ref, qd_ref, qdd_ref, kp, kd, dynamics):
@@ -133,5 +165,6 @@ def augmented_pd(q, qd, q_ref, qd_ref, qdd_ref, kp, kd, dynamics):
     Returns:
         NumPy array (6,) of joint torques in N m.
     """
-    # TODO (e)
-    raise NotImplementedError
+    m, c, g = dynamics(q, qd)
+    e, ed = q_ref - q, qd_ref - qd
+    return np.matmul(m, qdd_ref) + np.matmul(c, qd_ref) + g + kp * e + kd * ed
